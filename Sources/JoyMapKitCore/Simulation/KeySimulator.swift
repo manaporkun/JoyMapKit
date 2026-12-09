@@ -18,24 +18,48 @@ public final class KeySimulator: KeySimulating {
         eventSource = CGEventSource(stateID: .hidSystemState)
     }
 
-    public func pressKey(code: UInt16, flags: CGEventFlags = []) throws {
-        guard let event = CGEvent(keyboardEventSource: eventSource, virtualKey: CGKeyCode(code), keyDown: true) else {
+    /// Flags macOS attaches to a key itself rather than to a held modifier:
+    /// `fn` on arrow, navigation and function keys, plus `numericPad` on arrow keys.
+    static let keyImpliedFlagsMask: CGEventFlags = [.maskSecondaryFn, .maskNumericPad]
+
+    /// The flags macOS assigns to `code` when no modifiers are held.
+    ///
+    /// Read from a fresh private-state source, which has never posted an event and so
+    /// carries no modifier state of its own.
+    static func impliedFlags(for code: UInt16) -> CGEventFlags {
+        let probeSource = CGEventSource(stateID: .privateState)
+        guard let probe = CGEvent(keyboardEventSource: probeSource, virtualKey: CGKeyCode(code), keyDown: true) else {
+            return []
+        }
+        return probe.flags.intersection(keyImpliedFlagsMask)
+    }
+
+    /// The complete flag set for a key event: the requested modifiers plus the key's own flags.
+    static func eventFlags(for code: UInt16, modifiers: CGEventFlags) -> CGEventFlags {
+        modifiers.union(impliedFlags(for: code))
+    }
+
+    /// Builds a key event with its flags set explicitly, even when `flags` is empty.
+    ///
+    /// Events created from the shared `hidSystemState` source otherwise pick up modifier
+    /// state left by earlier events posted through it, so a plain key could go out with a
+    /// previous shortcut's modifiers. Assigning only `flags` would instead drop the `fn` /
+    /// `numericPad` bits a real keyboard sends with arrow keys, which apps matching the
+    /// full flag set rely on.
+    func makeKeyEvent(code: UInt16, keyDown: Bool, flags: CGEventFlags) throws -> CGEvent {
+        guard let event = CGEvent(keyboardEventSource: eventSource, virtualKey: CGKeyCode(code), keyDown: keyDown) else {
             throw SimulationError.eventCreationFailed
         }
-        if !flags.isEmpty {
-            event.flags = flags
-        }
-        event.post(tap: .cghidEventTap)
+        event.flags = Self.eventFlags(for: code, modifiers: flags)
+        return event
+    }
+
+    public func pressKey(code: UInt16, flags: CGEventFlags = []) throws {
+        try makeKeyEvent(code: code, keyDown: true, flags: flags).post(tap: .cghidEventTap)
     }
 
     public func releaseKey(code: UInt16, flags: CGEventFlags = []) throws {
-        guard let event = CGEvent(keyboardEventSource: eventSource, virtualKey: CGKeyCode(code), keyDown: false) else {
-            throw SimulationError.eventCreationFailed
-        }
-        if !flags.isEmpty {
-            event.flags = flags
-        }
-        event.post(tap: .cghidEventTap)
+        try makeKeyEvent(code: code, keyDown: false, flags: flags).post(tap: .cghidEventTap)
     }
 
     /// Posts a flags-changed event for a modifier key; `flags` is the full modifier state after the change.
