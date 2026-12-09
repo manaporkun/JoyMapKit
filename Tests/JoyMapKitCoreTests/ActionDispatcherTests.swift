@@ -38,6 +38,7 @@ final class MockKeySimulator: KeySimulating {
 }
 
 final class MockMouseSimulator: MouseSimulating {
+    var modifierFlags: CGEventFlags = []
     func moveMouse(dx: Double, dy: Double) throws {}
     func click(button: ActionConfig.MouseClickAction.MouseButton, down: Bool) throws {}
     func scroll(dx: Double, dy: Double) throws {}

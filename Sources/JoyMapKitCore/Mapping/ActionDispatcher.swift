@@ -117,6 +117,7 @@ public final class ActionDispatcher: ActionDispatching {
             try keySimulator.modifierChanged(code: code, flags: Self.modifierFlags(for: updatedCounts))
         }
         heldModifierCounts = updatedCounts
+        mouseSimulator.modifierFlags = heldModifierFlags
     }
 
     private func executeShell(_ action: ActionConfig.ShellAction) {
