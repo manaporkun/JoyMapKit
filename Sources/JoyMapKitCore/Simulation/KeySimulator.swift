@@ -84,7 +84,9 @@ public final class KeySimulator: KeySimulating {
 }
 
 /// Simulates mouse events using CGEvent.
-public protocol MouseSimulating {
+public protocol MouseSimulating: AnyObject {
+    /// Modifiers held through controller buttons; set explicitly on every mouse event.
+    var modifierFlags: CGEventFlags { get set }
     func moveMouse(dx: Double, dy: Double) throws
     func click(button: ActionConfig.MouseClickAction.MouseButton, down: Bool) throws
     func scroll(dx: Double, dy: Double) throws
@@ -93,6 +95,11 @@ public protocol MouseSimulating {
 public final class MouseSimulator: MouseSimulating {
     private let eventSource: CGEventSource?
     private var lastKnownPosition: CGPoint?
+
+    /// Assigned to every mouse event, even when empty. Events from the shared `hidSystemState`
+    /// source otherwise inherit modifiers from earlier posted key events, so a plain click after
+    /// a `Ctrl+Opt+Cmd` shortcut would arrive as a Control-click and open a context menu.
+    public var modifierFlags: CGEventFlags = []
 
     public init() {
         eventSource = CGEventSource(stateID: .hidSystemState)
@@ -109,22 +116,29 @@ public final class MouseSimulator: MouseSimulating {
     public func moveMouse(dx: Double, dy: Double) throws {
         let currentPos = lastKnownPosition ?? getCurrentPosition()
         let newPos = CGPoint(x: currentPos.x + dx, y: currentPos.y + dy)
+        try makeMoveEvent(to: newPos).post(tap: .cghidEventTap)
+        lastKnownPosition = newPos
+    }
 
+    func makeMoveEvent(to position: CGPoint) throws -> CGEvent {
         guard let event = CGEvent(
             mouseEventSource: eventSource,
             mouseType: .mouseMoved,
-            mouseCursorPosition: newPos,
+            mouseCursorPosition: position,
             mouseButton: .left
         ) else {
             throw SimulationError.eventCreationFailed
         }
-        event.post(tap: .cghidEventTap)
-        lastKnownPosition = newPos
+        event.flags = modifierFlags
+        return event
     }
 
     public func click(button: ActionConfig.MouseClickAction.MouseButton, down: Bool) throws {
         let pos = lastKnownPosition ?? getCurrentPosition()
+        try makeClickEvent(button: button, down: down, at: pos).post(tap: .cghidEventTap)
+    }
 
+    func makeClickEvent(button: ActionConfig.MouseClickAction.MouseButton, down: Bool, at pos: CGPoint) throws -> CGEvent {
         let (mouseType, mouseButton): (CGEventType, CGMouseButton) = switch button {
         case .left:   (down ? .leftMouseDown : .leftMouseUp, .left)
         case .right:  (down ? .rightMouseDown : .rightMouseUp, .right)
@@ -139,10 +153,15 @@ public final class MouseSimulator: MouseSimulating {
         ) else {
             throw SimulationError.eventCreationFailed
         }
-        event.post(tap: .cghidEventTap)
+        event.flags = modifierFlags
+        return event
     }
 
     public func scroll(dx: Double, dy: Double) throws {
+        try makeScrollEvent(dx: dx, dy: dy).post(tap: .cghidEventTap)
+    }
+
+    func makeScrollEvent(dx: Double, dy: Double) throws -> CGEvent {
         guard let event = CGEvent(
             scrollWheelEvent2Source: eventSource,
             units: .pixel,
@@ -153,7 +172,8 @@ public final class MouseSimulator: MouseSimulating {
         ) else {
             throw SimulationError.eventCreationFailed
         }
-        event.post(tap: .cghidEventTap)
+        event.flags = modifierFlags
+        return event
     }
 }
 
