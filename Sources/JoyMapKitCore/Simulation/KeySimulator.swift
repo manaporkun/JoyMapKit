@@ -68,23 +68,86 @@ public protocol MouseSimulating {
 
 public final class MouseSimulator: MouseSimulating {
     private let eventSource: CGEventSource?
-    private var lastKnownPosition: CGPoint?
+    private let cursorLocation: () -> CGPoint?
+    private let displayBounds: () -> [CGRect]
 
-    public init() {
-        eventSource = CGEventSource(stateID: .hidSystemState)
+    /// The exact position of the last simulated move, kept so sub-pixel stick movement
+    /// accumulates. It is only reused while the real cursor is still there.
+    private var lastPostedPosition: CGPoint?
+
+    /// A real cursor this far or more from `lastPostedPosition` was moved by something else.
+    static let resyncDistance: CGFloat = 1.0
+
+    public convenience init() {
+        self.init(cursorLocation: MouseSimulator.systemCursorLocation,
+                  displayBounds: MouseSimulator.activeDisplayBounds)
     }
 
-    private func getCurrentPosition() -> CGPoint {
-        let nsPos = NSEvent.mouseLocation
-        if let screen = NSScreen.main {
-            return CGPoint(x: nsPos.x, y: screen.frame.height - nsPos.y)
+    /// `cursorLocation` and `displayBounds` use global display coordinates (origin at the
+    /// top left of the main display, y down), as CGEvent does.
+    init(cursorLocation: @escaping () -> CGPoint?, displayBounds: @escaping () -> [CGRect]) {
+        eventSource = CGEventSource(stateID: .hidSystemState)
+        self.cursorLocation = cursorLocation
+        self.displayBounds = displayBounds
+    }
+
+    static func systemCursorLocation() -> CGPoint? {
+        CGEvent(source: nil)?.location
+    }
+
+    static func activeDisplayBounds() -> [CGRect] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &displays, &count) == .success else { return [] }
+        return displays.prefix(Int(count)).map { CGDisplayBounds($0) }
+    }
+
+    /// The nearest point to `point` that lies on one of `displays`. Returns `point` unchanged
+    /// when there are no displays.
+    static func clamp(_ point: CGPoint, to displays: [CGRect]) -> CGPoint {
+        var best: CGPoint?
+        var bestDistance = CGFloat.infinity
+        for rect in displays where !rect.isEmpty {
+            // The last pixel row and column are at maxX - 1 and maxY - 1.
+            let candidate = CGPoint(
+                x: min(max(point.x, rect.minX), rect.maxX - 1),
+                y: min(max(point.y, rect.minY), rect.maxY - 1)
+            )
+            let distance = hypot(candidate.x - point.x, candidate.y - point.y)
+            if distance < bestDistance {
+                best = candidate
+                bestDistance = distance
+                if distance == 0 { break }
+            }
         }
-        return CGPoint(x: nsPos.x, y: nsPos.y)
+        return best ?? point
+    }
+
+    /// Where a move by (dx, dy) should put the cursor: from the real cursor (or the exact last
+    /// simulated position while the cursor is still there) and kept on screen.
+    func nextPosition(dx: Double, dy: Double) -> CGPoint {
+        let real = cursorLocation()
+        let start: CGPoint
+        if let last = lastPostedPosition,
+           real.map({ hypot($0.x - last.x, $0.y - last.y) < Self.resyncDistance }) ?? true {
+            start = last
+        } else {
+            start = real ?? lastPostedPosition ?? .zero
+        }
+        let target = CGPoint(x: start.x + dx, y: start.y + dy)
+        let position = Self.clamp(target, to: displayBounds())
+        lastPostedPosition = position
+        return position
+    }
+
+    /// Clicks go where the cursor really is.
+    func clickPosition() -> CGPoint {
+        cursorLocation() ?? lastPostedPosition ?? .zero
     }
 
     public func moveMouse(dx: Double, dy: Double) throws {
-        let currentPos = lastKnownPosition ?? getCurrentPosition()
-        let newPos = CGPoint(x: currentPos.x + dx, y: currentPos.y + dy)
+        let newPos = nextPosition(dx: dx, dy: dy)
 
         guard let event = CGEvent(
             mouseEventSource: eventSource,
@@ -95,11 +158,10 @@ public final class MouseSimulator: MouseSimulating {
             throw SimulationError.eventCreationFailed
         }
         event.post(tap: .cghidEventTap)
-        lastKnownPosition = newPos
     }
 
     public func click(button: ActionConfig.MouseClickAction.MouseButton, down: Bool) throws {
-        let pos = lastKnownPosition ?? getCurrentPosition()
+        let pos = clickPosition()
 
         let (mouseType, mouseButton): (CGEventType, CGMouseButton) = switch button {
         case .left:   (down ? .leftMouseDown : .leftMouseUp, .left)
